@@ -29,6 +29,7 @@ Linux, macOS and Windows.
 
 - ⚡ Concurrent `asyncio` scanning with a bounded connection pool
 - 🎯 Flexible port specs: `80`, `1-1024`, `22,80,443`, `top`, `all`
+- 🌐 Scan a whole network in CIDR notation (`192.168.1.0/24`), all hosts at once
 - 🏷️ Service-name resolution (e.g. `22 → ssh`)
 - 📰 Optional banner grabbing (`-b`)
 - 🧾 Human-readable table or machine-readable `--json`
@@ -52,7 +53,7 @@ python -m porthawk --help
 ## Usage
 
 ```text
-porthawk [OPTIONS] HOST
+porthawk [OPTIONS] TARGET    # TARGET = host name, IP address or CIDR network
 ```
 
 ### Examples
@@ -67,6 +68,9 @@ porthawk 127.0.0.1 -p 1-1024 -t 0.5
 # Scan specific ports and grab banners
 porthawk 127.0.0.1 -p 22,80,443,8080 --banner
 
+# Scan your own LAN (only hosts with open ports are listed)
+porthawk 192.168.1.0/24 -p 22,80,443 -t 0.5
+
 # Full scan, JSON output (e.g. to pipe into jq)
 porthawk 127.0.0.1 -p all --json > scan.json
 ```
@@ -75,6 +79,7 @@ porthawk 127.0.0.1 -p all --json > scan.json
 
 | Flag | Description |
 |------|-------------|
+| `TARGET`            | Host name, IP address or CIDR network (max 4096 addresses, a `/20`) |
 | `-p, --ports`       | Ports to scan (`80`, `1-1024`, `22,80,443`, `top`, `all`) |
 | `-t, --timeout`     | Per-port timeout in seconds (default `1.0`) |
 | `-c, --concurrency` | Max simultaneous connections (default `500`) |

@@ -90,6 +90,7 @@ async def scan(
     concurrency: int = 500,
     grab_banner: bool = False,
     progress=None,
+    semaphore: asyncio.Semaphore | None = None,
 ) -> list[PortResult]:
     """Scan ``ports`` on ``host`` concurrently.
 
@@ -98,13 +99,14 @@ async def scan(
 
     ``concurrency`` bounds the number of sockets open at once. ``progress``, if
     given, is called with no arguments after each port completes. Results are
-    returned sorted by port number.
+    returned sorted by port number. Pass a shared ``semaphore`` to apply one
+    connection limit across several concurrent scans (see :func:`scan_many`).
     """
     # Resolve once up front: a bad name fails clearly, and every port is
     # probed on the same address without a DNS lookup per connection.
     address = await resolve_host(host)
 
-    sem = asyncio.Semaphore(max(1, concurrency))
+    sem = semaphore if semaphore is not None else asyncio.Semaphore(max(1, concurrency))
     results: list[PortResult] = []
 
     async def worker(port: int) -> None:
@@ -117,3 +119,37 @@ async def scan(
     await asyncio.gather(*(worker(p) for p in ports))
     results.sort(key=lambda r: r.port)
     return results
+
+
+async def scan_many(
+    hosts: list[str],
+    ports: list[int],
+    timeout: float = 1.0,
+    concurrency: int = 500,
+    grab_banner: bool = False,
+    progress=None,
+) -> list[tuple[str, list[PortResult]]]:
+    """Scan the same ``ports`` on several ``hosts`` at once.
+
+    All hosts share one connection limit of ``concurrency`` sockets, so a /24
+    is not 254 times more aggressive than a single host. Only as many hosts as
+    can keep those sockets busy are in flight at once (at least one), so a
+    large network with ``-p all`` never creates millions of pending probes.
+    Returns ``(host, results)`` pairs in the order the hosts were given.
+    """
+    sem = asyncio.Semaphore(max(1, concurrency))
+    host_slots = asyncio.Semaphore(max(1, concurrency // max(1, len(ports))))
+
+    async def scan_host(host: str) -> list[PortResult]:
+        async with host_slots:
+            return await scan(
+                host,
+                ports,
+                timeout=timeout,
+                grab_banner=grab_banner,
+                progress=progress,
+                semaphore=sem,
+            )
+
+    per_host = await asyncio.gather(*(scan_host(host) for host in hosts))
+    return list(zip(hosts, per_host))

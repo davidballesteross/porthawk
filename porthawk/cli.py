@@ -10,7 +10,8 @@ import time
 
 from . import __version__
 from .ports import parse_ports
-from .scanner import PortResult, resolve_host, scan
+from .scanner import PortResult, resolve_host, scan, scan_many
+from .targets import expand_targets
 
 LEGAL_NOTICE = (
     "Only scan hosts you own or have explicit written permission to test. "
@@ -24,7 +25,10 @@ def build_parser() -> argparse.ArgumentParser:
         description="Fast asynchronous TCP connect scanner.",
         epilog=LEGAL_NOTICE,
     )
-    parser.add_argument("host", help="target host (name or IP address)")
+    parser.add_argument(
+        "host",
+        help="target: a host name, an IP address or a CIDR network (e.g. 192.168.1.0/24)",
+    )
     parser.add_argument(
         "-p",
         "--ports",
@@ -91,12 +95,65 @@ def _render_text(
     if not shown:
         print("No open ports found.")
     else:
-        print(f"{'PORT':>7}  {'STATE':<7} {'SERVICE':<12} BANNER")
-        print(f"{'-'*7}  {'-'*7} {'-'*12} {'-'*20}")
-        for r in shown:
-            state = "open" if r.is_open else "closed"
-            print(f"{r.port:>7}  {state:<7} {r.service or '-':<12} {r.banner}")
+        _print_table(shown)
     print(f"\n{open_count} open / {len(results)} scanned.")
+
+
+def _print_table(rows: list[PortResult]) -> None:
+    print(f"{'PORT':>7}  {'STATE':<7} {'SERVICE':<12} BANNER")
+    print(f"{'-'*7}  {'-'*7} {'-'*12} {'-'*20}")
+    for r in rows:
+        state = "open" if r.is_open else "closed"
+        print(f"{r.port:>7}  {state:<7} {r.service or '-':<12} {r.banner}")
+
+
+def _open_ports_json(results: list[PortResult]) -> list[dict]:
+    return [
+        {"port": r.port, "service": r.service, "banner": r.banner}
+        for r in results
+        if r.is_open
+    ]
+
+
+def _render_network_text(
+    network: str,
+    scans: list[tuple[str, list[PortResult]]],
+    ports: int,
+    elapsed: float,
+    show_closed: bool,
+) -> None:
+    print(
+        f"\nporthawk scan of {network} — {len(scans)} hosts x {ports} ports "
+        f"in {elapsed:.2f}s"
+    )
+    hosts_up = 0
+    open_total = 0
+    for host, results in scans:
+        open_ports = [r for r in results if r.is_open]
+        open_total += len(open_ports)
+        hosts_up += bool(open_ports)
+        shown = results if show_closed else open_ports
+        if shown:
+            print(f"\n{host}")
+            _print_table(shown)
+    if not open_total and not show_closed:
+        print("\nNo open ports found.")
+    print(f"\n{hosts_up} hosts with open ports / {len(scans)} scanned, {open_total} open ports.")
+
+
+def _render_network_json(
+    network: str, scans: list[tuple[str, list[PortResult]]], ports: int, elapsed: float
+) -> None:
+    payload = {
+        "network": network,
+        "elapsed_seconds": round(elapsed, 3),
+        "hosts_scanned": len(scans),
+        "ports_per_host": ports,
+        "hosts": [
+            {"address": host, "open": _open_ports_json(results)} for host, results in scans
+        ],
+    }
+    print(json.dumps(payload, indent=2))
 
 
 def _render_json(host: str, address: str, results: list[PortResult], elapsed: float) -> None:
@@ -105,11 +162,7 @@ def _render_json(host: str, address: str, results: list[PortResult], elapsed: fl
         "address": address,
         "elapsed_seconds": round(elapsed, 3),
         "scanned": len(results),
-        "open": [
-            {"port": r.port, "service": r.service, "banner": r.banner}
-            for r in results
-            if r.is_open
-        ],
+        "open": _open_ports_json(results),
     }
     print(json.dumps(payload, indent=2))
 
@@ -120,6 +173,15 @@ async def _run(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"porthawk: {exc}", file=sys.stderr)
         return 2
+
+    try:
+        targets = expand_targets(args.host)
+    except ValueError as exc:
+        print(f"porthawk: {exc}", file=sys.stderr)
+        return 2
+
+    if len(targets) > 1:
+        return await _run_network(args, targets, ports)
 
     progress = _Progress(len(ports), enabled=not args.no_progress and not args.json)
     start = time.perf_counter()
@@ -144,6 +206,29 @@ async def _run(args: argparse.Namespace) -> int:
         _render_json(args.host, address, results, elapsed)
     else:
         _render_text(args.host, address, results, elapsed, show_closed=args.show_closed)
+    return 0
+
+
+async def _run_network(args: argparse.Namespace, hosts: list[str], ports: list[int]) -> int:
+    progress = _Progress(
+        len(hosts) * len(ports), enabled=not args.no_progress and not args.json
+    )
+    start = time.perf_counter()
+    scans = await scan_many(
+        hosts,
+        ports,
+        timeout=args.timeout,
+        concurrency=args.concurrency,
+        grab_banner=args.banner,
+        progress=progress.tick,
+    )
+    progress.clear()
+    elapsed = time.perf_counter() - start
+
+    if args.json:
+        _render_network_json(args.host, scans, len(ports), elapsed)
+    else:
+        _render_network_text(args.host, scans, len(ports), elapsed, args.show_closed)
     return 0
 
 
