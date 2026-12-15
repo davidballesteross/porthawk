@@ -8,7 +8,7 @@ __version__ = "0.1.0"
 __author__ = "ballesteross"
 
 from .ports import TOP_PORTS, parse_ports
-from .scanner import PortResult, probe_port, scan, service_name
+from .scanner import PortResult, probe_port, resolve_host, scan, service_name
 
 __all__ = [
     "__version__",
@@ -16,6 +16,7 @@ __all__ = [
     "TOP_PORTS",
     "scan",
     "probe_port",
+    "resolve_host",
     "service_name",
     "PortResult",
 ]

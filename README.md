@@ -98,6 +98,9 @@ porthawk scan of 127.0.0.1 — 42 ports in 0.08s
 
 ## How it works
 
+The target name is resolved **once** (IPv4 preferred) and every port is probed
+on that address, so a large scan doesn't trigger one DNS lookup per port.
+
 For each port, `porthawk` runs `asyncio.open_connection()` under a timeout. A
 successful connect means the port is **open**; a refused connection or timeout
 means **closed/filtered**. A semaphore caps how many sockets are open at once so

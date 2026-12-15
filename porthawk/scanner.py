@@ -30,6 +30,23 @@ def service_name(port: int) -> str:
         return ""
 
 
+async def resolve_host(host: str) -> str:
+    """Resolve ``host`` once and return a single IP address to scan.
+
+    IPv4 addresses are preferred (like most scanners do) so that names such as
+    ``localhost`` keep reaching services bound only to ``127.0.0.1``. Raises
+    :class:`OSError` (``socket.gaierror``) if the name cannot be resolved.
+    """
+    loop = asyncio.get_running_loop()
+    infos = await loop.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    if not infos:
+        raise OSError(f"cannot resolve {host!r}")
+    for family, *_rest, sockaddr in infos:
+        if family == socket.AF_INET:
+            return sockaddr[0]
+    return infos[0][4][0]
+
+
 async def probe_port(
     host: str,
     port: int,
@@ -76,20 +93,23 @@ async def scan(
 ) -> list[PortResult]:
     """Scan ``ports`` on ``host`` concurrently.
 
+    ``host`` may be a name or an IP address; names are resolved once with
+    :func:`resolve_host`.
+
     ``concurrency`` bounds the number of sockets open at once. ``progress``, if
     given, is called with no arguments after each port completes. Results are
     returned sorted by port number.
     """
-    # Resolve the host once up front so a bad name fails clearly.
-    loop = asyncio.get_running_loop()
-    await loop.getaddrinfo(host, None)
+    # Resolve once up front: a bad name fails clearly, and every port is
+    # probed on the same address without a DNS lookup per connection.
+    address = await resolve_host(host)
 
     sem = asyncio.Semaphore(max(1, concurrency))
     results: list[PortResult] = []
 
     async def worker(port: int) -> None:
         async with sem:
-            result = await probe_port(host, port, timeout, grab_banner)
+            result = await probe_port(address, port, timeout, grab_banner)
         results.append(result)
         if progress is not None:
             progress()
