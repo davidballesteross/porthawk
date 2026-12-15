@@ -123,3 +123,25 @@ def test_scan_many_shares_one_connection_limit(monkeypatch):
     asyncio.run(scan_many(hosts, list(range(1, 11)), timeout=1.0, concurrency=5))
 
     assert peak == 5  # 100 probes across 10 hosts, never more than 5 at once
+
+
+def test_scan_many_limits_pending_probes(monkeypatch):
+    """Large networks must not create a probe task for every host x port up front."""
+    peak_tasks = 0
+
+    async def fake_open_connection(host, port):
+        nonlocal peak_tasks
+        peak_tasks = max(peak_tasks, len(asyncio.all_tasks()))
+        await asyncio.sleep(0.005)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+
+    hosts = [f"10.0.{i // 256}.{i % 256}" for i in range(1, 51)]
+    ports = list(range(1, 11))
+    scans = asyncio.run(scan_many(hosts, ports, timeout=1.0, concurrency=20))
+
+    assert len(scans) == 50 and all(len(r) == 10 for _, r in scans)
+    # One small task per host, plus probes for at most 2 hosts (20 sockets /
+    # 10 ports), instead of all 500 probes at once.
+    assert peak_tasks <= len(hosts) + 2 * len(ports) + 5

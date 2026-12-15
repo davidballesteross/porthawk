@@ -106,7 +106,7 @@ async def scan(
     # probed on the same address without a DNS lookup per connection.
     address = await resolve_host(host)
 
-    sem = semaphore or asyncio.Semaphore(max(1, concurrency))
+    sem = semaphore if semaphore is not None else asyncio.Semaphore(max(1, concurrency))
     results: list[PortResult] = []
 
     async def worker(port: int) -> None:
@@ -132,13 +132,17 @@ async def scan_many(
     """Scan the same ``ports`` on several ``hosts`` at once.
 
     All hosts share one connection limit of ``concurrency`` sockets, so a /24
-    is not 254 times more aggressive than a single host. Returns
-    ``(host, results)`` pairs in the order the hosts were given.
+    is not 254 times more aggressive than a single host. Only as many hosts as
+    can keep those sockets busy are in flight at once (at least one), so a
+    large network with ``-p all`` never creates millions of pending probes.
+    Returns ``(host, results)`` pairs in the order the hosts were given.
     """
     sem = asyncio.Semaphore(max(1, concurrency))
-    per_host = await asyncio.gather(
-        *(
-            scan(
+    host_slots = asyncio.Semaphore(max(1, concurrency // max(1, len(ports))))
+
+    async def scan_host(host: str) -> list[PortResult]:
+        async with host_slots:
+            return await scan(
                 host,
                 ports,
                 timeout=timeout,
@@ -146,7 +150,6 @@ async def scan_many(
                 progress=progress,
                 semaphore=sem,
             )
-            for host in hosts
-        )
-    )
+
+    per_host = await asyncio.gather(*(scan_host(host) for host in hosts))
     return list(zip(hosts, per_host))
