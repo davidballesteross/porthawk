@@ -10,7 +10,7 @@ import time
 
 from . import __version__
 from .ports import parse_ports
-from .scanner import PortResult, scan
+from .scanner import PortResult, resolve_host, scan
 
 LEGAL_NOTICE = (
     "Only scan hosts you own or have explicit written permission to test. "
@@ -76,11 +76,18 @@ class _Progress:
             print("\r" + " " * 40 + "\r", end="", file=sys.stderr)
 
 
-def _render_text(host: str, results: list[PortResult], elapsed: float, show_closed: bool) -> None:
+def _target_label(host: str, address: str) -> str:
+    return host if host == address else f"{host} ({address})"
+
+
+def _render_text(
+    host: str, address: str, results: list[PortResult], elapsed: float, show_closed: bool
+) -> None:
     shown = results if show_closed else [r for r in results if r.is_open]
     open_count = sum(1 for r in results if r.is_open)
 
-    print(f"\nporthawk scan of {host} — {len(results)} ports in {elapsed:.2f}s\n")
+    label = _target_label(host, address)
+    print(f"\nporthawk scan of {label} — {len(results)} ports in {elapsed:.2f}s\n")
     if not shown:
         print("No open ports found.")
     else:
@@ -92,9 +99,10 @@ def _render_text(host: str, results: list[PortResult], elapsed: float, show_clos
     print(f"\n{open_count} open / {len(results)} scanned.")
 
 
-def _render_json(host: str, results: list[PortResult], elapsed: float) -> None:
+def _render_json(host: str, address: str, results: list[PortResult], elapsed: float) -> None:
     payload = {
         "host": host,
+        "address": address,
         "elapsed_seconds": round(elapsed, 3),
         "scanned": len(results),
         "open": [
@@ -116,8 +124,9 @@ async def _run(args: argparse.Namespace) -> int:
     progress = _Progress(len(ports), enabled=not args.no_progress and not args.json)
     start = time.perf_counter()
     try:
+        address = await resolve_host(args.host)
         results = await scan(
-            args.host,
+            address,
             ports,
             timeout=args.timeout,
             concurrency=args.concurrency,
@@ -132,9 +141,9 @@ async def _run(args: argparse.Namespace) -> int:
     elapsed = time.perf_counter() - start
 
     if args.json:
-        _render_json(args.host, results, elapsed)
+        _render_json(args.host, address, results, elapsed)
     else:
-        _render_text(args.host, results, elapsed, show_closed=args.show_closed)
+        _render_text(args.host, address, results, elapsed, show_closed=args.show_closed)
     return 0
 
 

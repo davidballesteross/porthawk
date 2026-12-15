@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from porthawk.scanner import scan, probe_port
+from porthawk.scanner import probe_port, resolve_host, scan
 
 
 async def _start_server():
@@ -61,3 +61,27 @@ def test_bad_host_raises():
             await scan("no-such-host.invalid", [80], timeout=1.0)
 
     asyncio.run(run())
+
+
+def test_resolve_host_returns_ip_literal_unchanged():
+    assert asyncio.run(resolve_host("127.0.0.1")) == "127.0.0.1"
+
+
+def test_resolve_host_prefers_ipv4_for_localhost():
+    assert asyncio.run(resolve_host("localhost")) == "127.0.0.1"
+
+
+def test_scan_resolves_hostname_only_once(monkeypatch):
+    """Every port must be probed on one resolved IP, not on the hostname."""
+    seen_hosts = []
+
+    async def fake_open_connection(host, port):
+        seen_hosts.append(host)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(asyncio, "open_connection", fake_open_connection)
+
+    results = asyncio.run(scan("localhost", [1, 2, 3, 4, 5], timeout=1.0))
+
+    assert len(results) == 5
+    assert seen_hosts == ["127.0.0.1"] * 5
